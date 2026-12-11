@@ -34,6 +34,7 @@ const httpServer = http.createServer(app);
 // CORS — allow frontend origin
 const allowedOrigins = [
   process.env.FRONTEND_URL,
+  'https://rifah.auction.nexcorealliance.com',
   'https://apl.nexcoreinstitute.org',
   'http://localhost:3000',
   'http://localhost:3001',
@@ -139,5 +140,5 @@ app.get('/health', (_req, res) => res.json({ status: 'ok', timestamp: new Date()
 
 const PORT = process.env.PORT || 4000;
 httpServer.listen(PORT, () => {
-  console.log(`APL Auction Backend running on port ${PORT}`);
+  console.log(`RPL Auction Backend running on port ${PORT}`);
 });

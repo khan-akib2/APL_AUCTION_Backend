@@ -9,6 +9,12 @@ import { authMiddleware, adminOnly } from '../lib/auth.js';
 
 const router = Router();
 
+const POPULATE_CAPTAIN = {
+  path: 'captainId',
+  select: 'name email playerId',
+  populate: { path: 'playerId', select: 'name photo skills gender' },
+};
+
 function getSportFilter(req) {
   const sport = req.query.sport || req.body?.sport || 'cricket';
   return sport === 'football'
@@ -24,7 +30,7 @@ router.get('/', authMiddleware, async (req, res) => {
       const freshUser = await User.findById(req.user.id);
       const teamId = freshUser?.teamId;
       if (!teamId) return res.json({ teams: [] });
-      const team = await Team.findOne({ _id: teamId, ...sportFilter }).populate('captainId', 'name email');
+      const team = await Team.findOne({ _id: teamId, ...sportFilter }).populate(POPULATE_CAPTAIN);
       if (!team) return res.json({ teams: [] });
 
       const soldPlayers = await Player.find({
@@ -39,7 +45,7 @@ router.get('/', authMiddleware, async (req, res) => {
       return res.json({ teams: [tObj] });
     }
 
-    const teams = await Team.find(sportFilter).populate('captainId', 'name email');
+    const teams = await Team.find(sportFilter).populate(POPULATE_CAPTAIN);
     const teamIds = teams.map(t => t._id);
 
     const soldPlayers = await Player.find({
@@ -125,7 +131,7 @@ router.post('/reset-all', authMiddleware, adminOnly, async (req, res) => {
       io.emit('teams:reset', { sport, message: `All ${sport} teams have been reset to starting state` });
     }
 
-    const updatedTeams = await Team.find(sportFilter).populate('players').populate('captainId', 'name email');
+    const updatedTeams = await Team.find(sportFilter).populate('players').populate(POPULATE_CAPTAIN);
     res.json({ success: true, message: `All ${sport} teams reset to starting state`, teams: updatedTeams });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -140,7 +146,7 @@ router.post('/:id/reset', authMiddleware, adminOnly, async (req, res) => {
 
     // 1. Release all players belonging to this team back to available
     await Player.updateMany(
-      { soldTo: team._id },
+      { soldTo: team._id, isCaptain: { $ne: true } },
       {
         status: 'available',
         soldTo: null,
@@ -164,7 +170,7 @@ router.post('/:id/reset', authMiddleware, adminOnly, async (req, res) => {
         lockedAt: null,
       },
       { returnDocument: 'after' }
-    ).populate('players').populate('captainId', 'name email');
+    ).populate('players').populate(POPULATE_CAPTAIN);
 
     // 3. Log event
     await AuctionLog.create({
@@ -264,6 +270,9 @@ router.post('/:teamId/add-player', authMiddleware, adminOnly, async (req, res) =
     if (!player) {
       return res.status(404).json({ error: 'Player not found' });
     }
+    if (player.isCaptain || player.status === 'captain') {
+      return res.status(400).json({ error: 'This player is already a team captain' });
+    }
 
     // Ensure sport match
     const playerSport = player.sport || 'cricket';
@@ -307,7 +316,7 @@ router.post('/:teamId/add-player', authMiddleware, adminOnly, async (req, res) =
         $inc: { budget: -finalPrice, pointsSpent: finalPrice, playerCount: 1 },
       },
       { returnDocument: 'after' }
-    ).populate('players').populate('captainId', 'name email');
+    ).populate('players').populate(POPULATE_CAPTAIN);
 
     // Update player
     const updatedPlayer = await Player.findByIdAndUpdate(
@@ -452,13 +461,37 @@ router.post('/resell-player', authMiddleware, handleCaptainResell);
 router.post('/', authMiddleware, adminOnly, async (req, res) => {
   try {
     const sport = req.body.sport === 'football' ? 'football' : 'cricket';
-    const initialBudget = req.body.budget || 1000;
-    const teamSize = Number(req.body.teamSize) || 7;
-    const team = await Team.create({ ...req.body, sport, initialBudget, teamSize });
-    if (req.body.captainId) {
-      await User.findByIdAndUpdate(req.body.captainId, { teamId: team._id });
+    const initialBudget = req.body.budget !== undefined && req.body.budget !== '' ? Number(req.body.budget) : 1000;
+    const teamSize = Math.max(1, Number(req.body.teamSize) || 7);
+    const captainId = req.body.captainId || null;
+
+    if (captainId) {
+      const cap = await User.findById(captainId);
+      if (!cap || cap.role !== 'captain') {
+        return res.status(400).json({ error: 'Selected captain is invalid' });
+      }
+      if ((cap.sport || 'cricket') !== sport) {
+        return res.status(400).json({ error: `Captain sport (${cap.sport || 'cricket'}) does not match team sport (${sport})` });
+      }
+      if (cap.teamId) {
+        return res.status(400).json({ error: 'This captain is already assigned to another team' });
+      }
     }
-    res.status(201).json({ team });
+
+    const team = await Team.create({
+      name: req.body.name,
+      logo: req.body.logo || '',
+      captainId,
+      budget: initialBudget,
+      initialBudget,
+      teamSize,
+      sport,
+    });
+    if (captainId) {
+      await User.findByIdAndUpdate(captainId, { teamId: team._id });
+    }
+    const populatedTeam = await Team.findById(team._id).populate(POPULATE_CAPTAIN);
+    res.status(201).json({ team: populatedTeam });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -470,10 +503,25 @@ router.put('/:id', authMiddleware, adminOnly, async (req, res) => {
     const oldTeam = await Team.findById(req.params.id);
     if (!oldTeam) return res.status(404).json({ error: 'Team not found' });
 
-    const team = await Team.findByIdAndUpdate(req.params.id, req.body, { returnDocument: 'after' });
-
     const oldCaptain = oldTeam.captainId?.toString() || null;
-    const newCaptain = req.body.captainId?.toString() || null;
+    const newCaptain = req.body.captainId ? req.body.captainId.toString() : null;
+
+    if (newCaptain && newCaptain !== oldCaptain) {
+      const cap = await User.findById(newCaptain);
+      if (!cap || cap.role !== 'captain') {
+        return res.status(400).json({ error: 'Selected captain is invalid' });
+      }
+      const teamSport = oldTeam.sport || 'cricket';
+      if ((cap.sport || 'cricket') !== teamSport) {
+        return res.status(400).json({ error: `Captain sport (${cap.sport || 'cricket'}) does not match team sport (${teamSport})` });
+      }
+      if (cap.teamId && cap.teamId.toString() !== oldTeam._id.toString()) {
+        return res.status(400).json({ error: 'This captain is already assigned to another team' });
+      }
+    }
+
+    const updatePayload = { ...req.body, captainId: newCaptain };
+    const team = await Team.findByIdAndUpdate(req.params.id, updatePayload, { returnDocument: 'after' }).populate(POPULATE_CAPTAIN);
 
     if (oldCaptain !== newCaptain) {
       if (oldCaptain) await User.findByIdAndUpdate(oldCaptain, { teamId: null });
@@ -498,7 +546,7 @@ router.delete('/:id', authMiddleware, adminOnly, async (req, res) => {
     if (!team) return res.status(404).json({ error: 'Team not found' });
 
     await Player.updateMany(
-      { soldTo: req.params.id },
+      { soldTo: req.params.id, isCaptain: { $ne: true } },
       { status: 'available', soldTo: null, soldPrice: null }
     );
 

@@ -5,6 +5,12 @@ import { authMiddleware, adminOnly } from '../lib/auth.js';
 
 const router = Router();
 
+const POPULATE_CAPTAIN = {
+  path: 'captainId',
+  select: 'name email playerId',
+  populate: { path: 'playerId', select: 'name photo skills gender' },
+};
+
 function getSportFilter(req) {
   const sport = req.query.sport || 'cricket';
   return sport === 'football'
@@ -16,7 +22,7 @@ router.get('/', authMiddleware, adminOnly, async (req, res) => {
   try {
     const sportFilter = getSportFilter(req);
     const teams = await Team.find(sportFilter)
-      .populate('captainId', 'name email');
+      .populate(POPULATE_CAPTAIN);
     const teamIds = teams.map(t => t._id);
 
     const soldPlayers = await Player.find({
@@ -51,7 +57,12 @@ router.get('/public', async (req, res) => {
   try {
     const sportFilter = getSportFilter(req);
     const teams = await Team.find(sportFilter)
-      .select('name budget pointsSpent playerCount players sport teamSize')
+      .select('name logo budget initialBudget pointsSpent playerCount players sport teamSize captainId')
+      .populate({
+        path: 'captainId',
+        select: 'name playerId',
+        populate: { path: 'playerId', select: 'name photo skills gender' },
+      })
       .sort({ pointsSpent: -1 });
     const teamIds = teams.map(t => t._id);
 

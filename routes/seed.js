@@ -43,14 +43,24 @@ router.get('/', async (req, res) => {
     await User.create({ name: 'Admin', email: 'aaddy@gmail.com', passwordHash: adminHash, role: 'admin', sport: 'all' });
 
     for (let i = 0; i < 8; i++) {
+      const captainPlayer = await Player.create({
+        name: `Captain ${TEAM_NAMES[i]}`,
+        skills: [SKILLS[i % SKILLS.length]],
+        basePrice: 50,
+        status: 'captain',
+        isCaptain: true,
+        sport: 'cricket',
+      });
       const captainHash = await bcrypt.hash(`captain${i + 1}`, 10);
       const captain = await User.create({
-        name: `Captain ${TEAM_NAMES[i]}`,
-        email: `captain${i + 1}@nit.com`,
+        name: captainPlayer.name,
+        email: `captain${i + 1}@rpl.com`,
         passwordHash: captainHash,
         role: 'captain',
         sport: 'cricket',
+        playerId: captainPlayer._id,
       });
+      await Player.findByIdAndUpdate(captainPlayer._id, { captainId: captain._id });
       const team = await Team.create({ name: TEAM_NAMES[i], captainId: captain._id, sport: 'cricket', initialBudget: 1000, budget: 1000 });
       await User.findByIdAndUpdate(captain._id, { teamId: team._id });
     }
@@ -85,14 +95,24 @@ router.get('/football', async (req, res) => {
 
     const teams = [];
     for (let i = 0; i < FOOTBALL_TEAM_NAMES.length; i++) {
+      const captainPlayer = await Player.create({
+        name: `Captain ${FOOTBALL_TEAM_NAMES[i]}`,
+        skills: [FOOTBALL_SKILLS[i % FOOTBALL_SKILLS.length]],
+        basePrice: 25,
+        status: 'captain',
+        isCaptain: true,
+        sport: 'football',
+      });
       const captainHash = await bcrypt.hash(`fbcaptain${i + 1}`, 10);
       const captain = await User.create({
-        name: `Captain ${FOOTBALL_TEAM_NAMES[i]}`,
-        email: `fbcaptain${i + 1}@nit.com`,
+        name: captainPlayer.name,
+        email: `fbcaptain${i + 1}@rpl.com`,
         passwordHash: captainHash,
         role: 'captain',
         sport: 'football',
+        playerId: captainPlayer._id,
       });
+      await Player.findByIdAndUpdate(captainPlayer._id, { captainId: captain._id });
 
       const team = await Team.create({
         name: FOOTBALL_TEAM_NAMES[i],

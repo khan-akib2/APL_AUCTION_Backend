@@ -43,7 +43,8 @@ router.get('/public', async (req, res) => {
     const sportFilter = getSportFilter(req);
     const players = await Player.find(sportFilter)
       .populate('soldTo', 'name')
-      .select('name photo skills basePrice status soldTo soldPrice sport isMysteryPlayer mysteryConfig')
+      .populate({ path: 'captainId', select: 'name teamId', populate: { path: 'teamId', select: 'name' } })
+      .select('name photo skills basePrice status soldTo soldPrice sport isCaptain captainId isMysteryPlayer mysteryConfig')
       .sort({ name: 1 });
 
     const masked = players.map(pl => {
@@ -91,6 +92,7 @@ router.get('/', authMiddleware, async (req, res) => {
     const total = await Player.countDocuments(query);
     const players = await Player.find(query)
       .populate('soldTo', 'name')
+      .populate({ path: 'captainId', select: 'name email teamId', populate: { path: 'teamId', select: 'name' } })
       .sort({ createdAt: -1 })
       .skip((p - 1) * ps)
       .limit(ps);
@@ -265,12 +267,21 @@ router.post('/', authMiddleware, adminOnly, async (req, res) => {
 // PUT /api/players/:id
 router.put('/:id', authMiddleware, adminOnly, async (req, res) => {
   try {
+    const existing = await Player.findById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Player not found' });
+
     const update = { ...req.body };
     if (update.sport === 'football' && update.skills) {
       update.skills = normalizeFootballSkills(update.skills);
     }
+    if (existing.isCaptain) {
+      update.status = 'captain';
+    }
     const player = await Player.findByIdAndUpdate(req.params.id, update, { returnDocument: 'after' });
-    if (!player) return res.status(404).json({ error: 'Player not found' });
+    if (existing.isCaptain && update.name) {
+      const User = (await import('../models/User.js')).default;
+      await User.updateOne({ playerId: player._id, role: 'captain' }, { $set: { name: player.name } });
+    }
     res.json({ player });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -289,12 +300,14 @@ router.delete('/all', authMiddleware, adminOnly, async (req, res) => {
       { status: 'closed', endedAt: new Date() }
     );
 
-    // Remove players from teams of this sport
+    // Remove players and captains from teams of this sport
     const Team = (await import('../models/Team.js')).default;
+    const User = (await import('../models/User.js')).default;
     await Team.updateMany(
       sportFilter,
-      { $set: { players: [], playerCount: 0, pointsSpent: 0, budget: 1000 } }
+      { $set: { players: [], playerCount: 0, pointsSpent: 0, budget: 1000, captainId: null } }
     );
+    await User.deleteMany({ role: 'captain', ...sportFilter });
 
     // Delete players for this sport only
     await Player.deleteMany(sportFilter);
@@ -320,6 +333,14 @@ router.delete('/:id', authMiddleware, adminOnly, async (req, res) => {
     const activeSession = await AuctionSession.findOne({ playerId: req.params.id, status: { $in: ['active', 'finalizing'] } });
     if (activeSession) {
       return res.status(400).json({ error: 'Cannot delete player while they are live in auction' });
+    }
+
+    // If player was a captain, unlink team and remove captain user
+    if (player.isCaptain && player.captainId) {
+      const Team = (await import('../models/Team.js')).default;
+      const User = (await import('../models/User.js')).default;
+      await Team.updateMany({ captainId: player.captainId }, { $set: { captainId: null } });
+      await User.deleteOne({ _id: player.captainId, role: 'captain' });
     }
 
     // If player was sold to a team, remove from team and refund

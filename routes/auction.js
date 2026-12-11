@@ -472,6 +472,9 @@ router.post('/start', authMiddleware, adminOnly, async (req, res) => {
     const { playerId } = req.body;
     const player = await Player.findById(playerId);
     if (!player) return res.status(404).json({ error: 'Player not found' });
+    if (player.isCaptain || player.status === 'captain') {
+      return res.status(400).json({ error: 'This player is a team captain and cannot be auctioned' });
+    }
     if (!['available', 'resold', 'unsold'].includes(player.status))
       return res.status(400).json({ error: 'Player not available' });
 
